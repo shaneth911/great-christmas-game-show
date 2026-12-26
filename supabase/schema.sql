@@ -75,6 +75,12 @@ drop policy if exists "self or host removes" on public.players;
 create policy "self or host removes" on public.players for delete to authenticated
   using (user_id = auth.uid() or public.is_room_host(room_code));
 
+-- Table privileges. Newer Supabase projects don't grant these automatically; RLS above still decides which rows.
+grant usage on schema public to anon, authenticated;
+grant select on public.rooms, public.players to anon, authenticated;
+grant insert, update, delete on public.rooms, public.players to authenticated;
+grant execute on function public.is_room_host(text), public.room_is_open(text) to anon, authenticated;
+
 -- Realtime
 alter table public.players replica identity full;
 do $$ begin
