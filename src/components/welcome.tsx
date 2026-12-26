@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { getBackend } from "@/lib/backend";
-import { SHOW_YEAR } from "@/lib/logic";
+import { DEMO_NAMES, SHOW_YEAR, demoResults, generateTeams, initialState } from "@/lib/logic";
 import { Stage16x9 } from "./decor";
 import { WelcomeScene } from "./scenes";
 
@@ -30,6 +30,23 @@ export function Welcome() {
     setErr(null);
     try {
       const c = await getBackend().createRoom();
+      localStorage.setItem(LAST_ROOM_KEY, c);
+      router.push(`/host/${c}`);
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  const startDemo = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const be = getBackend();
+      const c = await be.createRoom({ ...initialState(), demo: true });
+      const ps = await Promise.all(DEMO_NAMES.map((n) => be.addPlayer(c, n, false)));
+      const teams = generateTeams(ps, 4);
+      await be.setState(c, { ...initialState(), demo: true, teamCount: 4, teams, results: demoResults(teams) });
       localStorage.setItem(LAST_ROOM_KEY, c);
       router.push(`/host/${c}`);
     } catch (e) {
@@ -90,8 +107,11 @@ export function Welcome() {
             Join
           </button>
         </form>
+        <button onClick={startDemo} disabled={busy} className="rounded-full px-4 py-2 text-sm font-semibold text-gold underline-offset-4 hover:underline disabled:opacity-50">
+          Try a demo championship
+        </button>
         {getBackend().mode === "local" && (
-          <span className="rounded-full bg-gold/15 px-3 py-1 text-xs text-gold">Demo mode: Supabase isn't connected, so everything stays on this device</span>
+          <span className="rounded-full bg-gold/15 px-3 py-1 text-xs text-gold">Offline mode: Supabase isn&apos;t connected, so everything stays on this device</span>
         )}
         {err && (
           <p role="alert" className="text-sm text-[#ff9a91]">

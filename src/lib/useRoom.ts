@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getBackend } from "./backend";
+import { normaliseState } from "./logic";
 import type { GameState, Player, Room } from "./types";
 
 export function useRoom(code: string | null) {
@@ -16,6 +17,7 @@ export function useRoom(code: string | null) {
     if (!code) return;
     setLoaded(false);
     const unsub = getBackend().subscribe(code, (r, p) => {
+      if (r) r = { ...r, state: normaliseState(r.state) };
       // Ignore stale echoes for a moment after a local write so the host UI never jumps back.
       if (r && Date.now() < pendingUntil.current && latest.current) r = { ...r, state: latest.current };
       if (r) latest.current = r.state;

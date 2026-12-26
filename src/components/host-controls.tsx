@@ -4,6 +4,9 @@ import {
   AlertTriangle,
   Check,
   Crown,
+  Eye,
+  EyeOff,
+  ListOrdered,
   Lock,
   LockOpen,
   Pause,
@@ -17,11 +20,22 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { getBackend } from "@/lib/backend";
 import { FINAL_ROUND, GAMES } from "@/lib/games";
-import { currentStep, formatSeconds, formatValue, generateTeams, scoreRound, teamSizes, timerElapsed } from "@/lib/logic";
-import type { GameState, Player, Room } from "@/lib/types";
+import {
+  currentStep,
+  formatMs,
+  formatPoints,
+  generateTeams,
+  maxTeamsFor,
+  ordinal,
+  scoreRound,
+  stepIndex,
+  teamSizes,
+  timerElapsed,
+} from "@/lib/logic";
+import type { GameState, Player, Room, RoundResult } from "@/lib/types";
 import { useNow } from "@/lib/useRoom";
 import { celebrate } from "./confetti";
 import { TeamIcon } from "./decor";
@@ -44,13 +58,21 @@ export function HostControls(props: ControlProps) {
     case "team-setup":
       return <TeamSetupControls {...props} />;
     case "team-reveal":
-      return <Hint>The teams are revealed on screen one by one. Press Next for the championship overview.</Hint>;
+      return <Hint>Teams are revealed on screen one by one, and phones now show each player their team. Press Next for the championship overview.</Hint>;
     case "overview":
     case "round-intro":
+      return <JokerControls {...props} round={step.round} />;
+    case "finale-intro":
+      return (
+        <>
+          <Hint>The grand finale announcement. Every team scores double points in Holiday Holler.</Hint>
+          <SecretToggle {...props} />
+        </>
+      );
     case "instructions":
       return (
         <>
-          {step.stage === "instructions" && <Hint>Read the rules out, then press Next to open the stopwatch.</Hint>}
+          <Hint>Read the rules out, then press Start challenge to open the stopwatch.</Hint>
           <JokerControls {...props} round={step.round} />
         </>
       );
@@ -59,26 +81,59 @@ export function HostControls(props: ControlProps) {
     case "results-entry":
       return <ResultsTable {...props} round={step.round} />;
     case "round-results":
-      return <Hint>Results are revealed from last place up. Need a correction? Press Back and edit.</Hint>;
+      return <Hint>Results are revealed from last place up. Need a correction? Press Back and edit. Totals recalculate automatically.</Hint>;
     case "leaderboard":
-      return <Hint>Standings so far. Press Next to move on to round {step.round + 2}.</Hint>;
+      return (
+        <>
+          <Hint>The Christmas standings so far. Press Next for round {step.round + 2}.</Hint>
+          {step.round === FINAL_ROUND - 1 && <SecretToggle {...props} />}
+        </>
+      );
     case "final-standings":
-      return <Hint>The final standings! Press Next for the big reveal.</Hint>;
+      return (
+        <>
+          <Hint>{props.room.state.secretFinale ? "Standings are sealed until the reveal." : "The final standings!"} Press Next for the big reveal.</Hint>
+          <SecretToggle {...props} />
+        </>
+      );
     case "winner":
       return <WinnerControls {...props} />;
   }
 }
 
-function Hint({ children }: { children: React.ReactNode }) {
+function Hint({ children }: { children: ReactNode }) {
   return <p className="rounded-xl border border-gold/20 bg-forest-dark/50 px-4 py-3 text-cream/85">{children}</p>;
 }
 
-function ErrorText({ msg }: { msg: string | null }) {
+function ErrorText({ msg, id }: { msg: string | null; id?: string }) {
   return msg ? (
-    <p role="alert" className="mt-2 flex items-center gap-2 text-sm text-[#ff9a91]">
+    <p id={id} role="alert" className="mt-2 flex items-center gap-2 text-sm text-[#ff9a91]">
       <AlertTriangle size={16} /> {msg}
     </p>
   ) : null;
+}
+
+function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (v: boolean) => void; label: string; description?: string }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-gold/25 px-3 py-2.5">
+      <input type="checkbox" className="mt-1 h-4 w-4 accent-[#B83C36]" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        <span className="font-semibold">{label}</span>
+        {description && <span className="block text-sm text-cream/70">{description}</span>}
+      </span>
+    </label>
+  );
+}
+
+function SecretToggle({ room, update }: ControlProps) {
+  return (
+    <Toggle
+      checked={room.state.secretFinale}
+      onChange={(v) => update((s) => ({ ...s, secretFinale: v }))}
+      label="Keep the final standings secret"
+      description="Hides the overall leaderboard on the TV and phones until the champions are revealed."
+    />
+  );
 }
 
 /* ---------------- Players ---------------- */
@@ -104,7 +159,11 @@ export function PlayerManager({ room, players, compact = false }: ControlProps &
   return (
     <div>
       <form onSubmit={add} className="flex gap-2">
+        <label htmlFor={compact ? "add-player-late" : "add-player"} className="sr-only">
+          Contestant name
+        </label>
         <input
+          id={compact ? "add-player-late" : "add-player"}
           className={`${inputClass} w-full`}
           placeholder="Add a contestant without a phone"
           value={name}
@@ -113,7 +172,7 @@ export function PlayerManager({ room, players, compact = false }: ControlProps &
             setName(e.target.value);
             setErr(null);
           }}
-          aria-label="Contestant name"
+          aria-invalid={!!err}
         />
         <Button type="submit" disabled={busy} aria-label="Add player">
           <Plus size={18} /> Add
@@ -165,12 +224,7 @@ function PlayerRow({ player }: { player: Player }) {
           <Button size="sm" variant="ghost" onClick={() => setEditing(true)} aria-label={`Rename ${player.name}`}>
             <Pencil size={15} />
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => confirm(`Remove ${player.name}?`) && getBackend().removePlayer(player.id)}
-            aria-label={`Remove ${player.name}`}
-          >
+          <Button size="sm" variant="ghost" onClick={() => confirm(`Remove ${player.name} from the show?`) && getBackend().removePlayer(player.id)} aria-label={`Remove ${player.name}`}>
             <Trash2 size={15} />
           </Button>
         </div>
@@ -195,7 +249,7 @@ function LobbyControls(props: ControlProps) {
       >
         <PlayerManager {...props} />
       </Panel>
-      {players.length < 2 && <Hint>You need at least 2 contestants to make teams.</Hint>}
+      {players.length < 4 && <Hint>You need at least 4 contestants for two teams of two.</Hint>}
     </div>
   );
 }
@@ -205,7 +259,7 @@ function LobbyControls(props: ControlProps) {
 function TeamSetupControls(props: ControlProps) {
   const { room, players, update } = props;
   const s = room.state;
-  const max = Math.max(2, Math.min(6, players.length));
+  const max = maxTeamsFor(players.length);
   const count = Math.min(s.teamCount, max);
   const sizes = teamSizes(players.length, count);
   const uneven = sizes.length > 0 && Math.max(...sizes) !== Math.min(...sizes);
@@ -213,8 +267,8 @@ function TeamSetupControls(props: ControlProps) {
   const unassigned = players.filter((p) => !assigned.has(p.id));
   const byId = new Map(players.map((p) => [p.id, p]));
 
-  const setCount = (n: number) => update((st) => ({ ...st, teamCount: n, teams: [] }));
-  const shuffleTeams = () => update((st) => ({ ...st, teamCount: count, teams: generateTeams(players, count, st.teams) }));
+  const setCount = (n: number) => update((st) => ({ ...st, teamCount: n, teams: [], teamsLocked: false }));
+  const shuffleTeams = () => update((st) => ({ ...st, teamCount: count, teams: generateTeams(players, count, st.teams), teamsLocked: false }));
   const movePlayer = (pid: string, teamId: string) =>
     update((st) => ({
       ...st,
@@ -223,13 +277,12 @@ function TeamSetupControls(props: ControlProps) {
         playerIds: t.id === teamId ? [...t.playerIds.filter((x) => x !== pid), pid] : t.playerIds.filter((x) => x !== pid),
       })),
     }));
-  const rename = (teamId: string, name: string) =>
-    update((st) => ({ ...st, teams: st.teams.map((t) => (t.id === teamId ? { ...t, name: name.slice(0, 22) } : t)) }));
+  const rename = (teamId: string, name: string) => update((st) => ({ ...st, teams: st.teams.map((t) => (t.id === teamId ? { ...t, name: name.slice(0, 26) } : t)) }));
 
   return (
     <div className="flex flex-col gap-4">
       <Panel title="How many teams?">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Number of teams">
           {[2, 3, 4, 5, 6].map((n) => (
             <Button key={n} size="sm" variant={n === count ? "primary" : "secondary"} disabled={n > max} onClick={() => setCount(n)} aria-pressed={n === count}>
               {n}
@@ -239,17 +292,18 @@ function TeamSetupControls(props: ControlProps) {
         <p className="mt-3 text-cream/85">
           {players.length} contestants → {count} teams of {[...new Set(sizes)].sort().join(" or ")}
         </p>
+        {max < 6 && <p className="mt-1 text-xs text-cream/60">Up to {max} teams, so everyone has a partner for the paired games.</p>}
         {uneven && (
           <p className="mt-1 flex items-center gap-2 text-sm text-gold">
-            <AlertTriangle size={16} /> Teams will be uneven. Smaller teams can let one player go twice.
+            <AlertTriangle size={16} /> Teams will be uneven. Smaller teams can let a player go twice.
           </p>
         )}
-        <Button className="mt-4" onClick={shuffleTeams} disabled={players.length < 2}>
-          <Shuffle size={18} /> {s.teams.length ? "Reshuffle teams" : "Shuffle teams"}
+        <Button className="mt-4" onClick={shuffleTeams} disabled={players.length < 4}>
+          <Shuffle size={18} /> {s.teams.length ? "Reshuffle contestants" : "Shuffle teams"}
         </Button>
       </Panel>
       {s.teams.length > 0 && (
-        <Panel title="Teams (tweak before revealing)">
+        <Panel title="Teams: rename or move people, then lock in">
           <div className="grid gap-3 sm:grid-cols-2">
             {s.teams.map((t) => (
               <div key={t.id} className="rounded-xl border-2 p-3" style={{ borderColor: t.color }}>
@@ -257,7 +311,7 @@ function TeamSetupControls(props: ControlProps) {
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ background: t.color, color: t.fg }}>
                     <TeamIcon icon={t.icon} size={18} />
                   </span>
-                  <input className={`${inputClass} w-full py-1.5`} value={t.name} onChange={(e) => rename(t.id, e.target.value)} aria-label="Team name" />
+                  <input className={`${inputClass} w-full py-1.5`} value={t.name} onChange={(e) => rename(t.id, e.target.value)} aria-label={`Team name (${t.icon})`} />
                 </div>
                 <ul className="mt-2 space-y-1">
                   {t.playerIds.map((pid) => (
@@ -278,6 +332,7 @@ function TeamSetupControls(props: ControlProps) {
                     </li>
                   ))}
                 </ul>
+                {t.playerIds.length < 2 && <p className="mt-1 text-xs text-[#ff9a91]">Needs at least 2 players</p>}
               </div>
             ))}
           </div>
@@ -318,11 +373,10 @@ function TeamSetupControls(props: ControlProps) {
 function JokerControls({ room, update, round }: ControlProps & { round: number }) {
   if (round === FINAL_ROUND) return <Hint>The Grand Finale is worth double points for everyone. No Jokers allowed.</Hint>;
   const teams = room.state.teams;
-  const toggle = (id: string) =>
-    update((s) => ({ ...s, teams: s.teams.map((t) => (t.id === id ? { ...t, jokerRound: t.jokerRound === round ? null : round } : t)) }));
+  const toggle = (id: string) => update((s) => ({ ...s, teams: s.teams.map((t) => (t.id === id ? { ...t, jokerRound: t.jokerRound === round ? null : round } : t)) }));
   return (
     <Panel title={`Jokers for ${GAMES[round].title}`}>
-      <p className="mb-3 text-sm text-cream/75">Each team can double its points once. Declare before the game starts.</p>
+      <p className="mb-3 text-sm text-cream/75">Each team can double its points once (not in the finale). Declare it before the game starts.</p>
       <div className="flex flex-col gap-2">
         {teams.map((t) => {
           const usedElsewhere = t.jokerRound !== null && t.jokerRound !== round;
@@ -333,14 +387,16 @@ function JokerControls({ room, update, round }: ControlProps & { round: number }
               onClick={() => !usedElsewhere && toggle(t.id)}
               disabled={usedElsewhere}
               aria-pressed={on}
-              className={`flex items-center gap-3 rounded-xl border-2 px-3 py-2 text-left transition disabled:opacity-45 ${on ? "border-gold bg-gold/15" : "border-gold/25"}`}
+              className={`flex items-center gap-3 rounded-xl border-2 px-3 py-2 text-left transition focus-visible:outline-2 focus-visible:outline-gold disabled:opacity-45 ${on ? "border-gold bg-gold/15" : "border-gold/25"}`}
             >
               <span className="flex h-8 w-8 items-center justify-center rounded-full" style={{ background: t.color, color: t.fg }}>
                 <TeamIcon icon={t.icon} size={18} />
               </span>
               <span className="flex-1 font-semibold">{t.name}</span>
               <span className="text-sm text-gold">
-                {usedElsewhere ? `Used in ${GAMES[t.jokerRound!].title}` : on ? (
+                {usedElsewhere ? (
+                  `Used in ${GAMES[t.jokerRound!].title}`
+                ) : on ? (
                   <span className="flex items-center gap-1">
                     <Sparkles size={15} /> Joker played
                   </span>
@@ -358,6 +414,8 @@ function JokerControls({ room, update, round }: ControlProps & { round: number }
 
 /* ---------------- Play: stopwatch ---------------- */
 
+const blankResult = (): RoundResult => ({ values: {}, confirmed: false });
+
 function PlayControls(props: ControlProps & { round: number }) {
   const { room, update, round } = props;
   const s = room.state;
@@ -369,21 +427,20 @@ function PlayControls(props: ControlProps & { round: number }) {
   const values = s.results[round]?.values ?? {};
 
   const setActive = (id: string) => update((st) => ({ ...st, activeTeamId: id }));
-  const start = () =>
-    update((st) => ({ ...st, timer: { running: true, startedAt: Date.now() + 3000, accumulatedMs: 0 } }));
-  const stop = () =>
-    update((st) => ({ ...st, timer: { running: false, startedAt: null, accumulatedMs: timerElapsed(st.timer, Date.now()) } }));
+  const start = () => update((st) => ({ ...st, timer: { running: true, startedAt: Date.now() + (st.countdownEnabled ? 3000 : 0), accumulatedMs: 0 } }));
+  const pause = () => update((st) => ({ ...st, timer: { running: false, startedAt: null, accumulatedMs: timerElapsed(st.timer, Date.now()) } }));
+  const resume = () => update((st) => ({ ...st, timer: { running: true, startedAt: Date.now(), accumulatedMs: st.timer.accumulatedMs } }));
   const reset = () => update((st) => ({ ...st, timer: { running: false, startedAt: null, accumulatedMs: 0 } }));
-  const record = () =>
+  const save = () =>
     update((st) => {
       if (!st.activeTeamId) return st;
-      const secs = Math.round(timerElapsed(st.timer, Date.now()) / 100) / 10;
-      const prev = st.results[round] ?? { values: {}, confirmed: false };
-      const vals = { ...prev.values, [st.activeTeamId]: secs };
+      const ms = Math.round(timerElapsed(st.timer, Date.now()));
+      const prev = st.results[round] ?? blankResult();
+      const vals = { ...prev.values, [st.activeTeamId]: ms };
       const nextTeam = st.teams.find((t) => !(t.id in vals))?.id ?? st.activeTeamId;
       return {
         ...st,
-        results: { ...st.results, [round]: { ...prev, values: vals } },
+        results: { ...st.results, [round]: { ...prev, mode: "auto", values: vals } },
         activeTeamId: nextTeam,
         timer: { running: false, startedAt: null, accumulatedMs: 0 },
       };
@@ -398,40 +455,51 @@ function PlayControls(props: ControlProps & { round: number }) {
               key={t.id}
               onClick={() => setActive(t.id)}
               aria-pressed={t.id === s.activeTeamId}
-              className={`flex items-center gap-2 rounded-full border-2 px-3 py-1.5 text-sm font-bold ${t.id === s.activeTeamId ? "border-gold" : "border-transparent opacity-75"}`}
+              className={`flex items-center gap-2 rounded-full border-2 px-3 py-1.5 text-sm font-bold focus-visible:outline-2 focus-visible:outline-gold ${t.id === s.activeTeamId ? "border-cream" : "border-transparent opacity-70"}`}
               style={{ background: t.color, color: t.fg }}
             >
               <TeamIcon icon={t.icon} size={16} /> {t.name}
-              {t.id in values && <Check size={15} />}
+              {t.id in values && <Check size={15} aria-label="result saved" />}
             </button>
           ))}
         </div>
       </Panel>
       {g.limitSeconds > 0 ? (
         <Panel title="Stopwatch">
-          <div className="tabular text-center font-display text-6xl font-black">{counting ? "Get ready…" : formatSeconds(elapsed)}</div>
+          <div className="tabular text-center font-display text-6xl font-black" role="timer">
+            {counting ? "3, 2, 1…" : formatMs(elapsed, 2)}
+          </div>
           <div className="mt-4 flex flex-wrap justify-center gap-2">
-            {!s.timer.running ? (
+            {!s.timer.running && elapsed === 0 && (
               <Button size="lg" onClick={start} disabled={!active}>
                 <Play size={22} /> Ready, steady, GO!
               </Button>
-            ) : (
-              <Button size="lg" onClick={stop}>
+            )}
+            {s.timer.running && (
+              <Button size="lg" onClick={pause}>
                 <Pause size={22} /> Stop
               </Button>
             )}
-            <Button variant="secondary" onClick={reset} disabled={s.timer.running}>
+            {!s.timer.running && elapsed > 0 && (
+              <Button variant="secondary" onClick={resume}>
+                <Play size={18} /> Resume
+              </Button>
+            )}
+            <Button variant="secondary" onClick={reset} disabled={s.timer.running || elapsed === 0}>
               <RotateCcw size={18} /> Reset
             </Button>
           </div>
           {!s.timer.running && elapsed > 0 && active && (
-            <Button className="mt-4 w-full" variant="secondary" onClick={record}>
-              <Timer size={18} /> Record {formatSeconds(elapsed)}s for {active.name}
+            <Button className="mt-4 w-full" onClick={save}>
+              <Timer size={18} /> Save {formatMs(elapsed, 2)}s for {active.name}
             </Button>
           )}
+          <div className="mt-4">
+            <Toggle checked={s.countdownEnabled} onChange={(v) => update((st) => ({ ...st, countdownEnabled: v }))} label="3, 2, 1, GO! countdown on the TV" />
+          </div>
         </Panel>
       ) : (
-        <Hint>No stopwatch for this one. Count the candles and enter them below.</Hint>
+        <Hint>No stopwatch for this one. Count the tealights and enter each team&apos;s score below.</Hint>
       )}
       <ResultsTable {...props} round={round} compact />
     </div>
@@ -440,126 +508,302 @@ function PlayControls(props: ControlProps & { round: number }) {
 
 /* ---------------- Results entry ---------------- */
 
-export function ResultsTable({ room, update, round, compact = false }: ControlProps & { round: number; compact?: boolean }) {
+/** Number input that keeps what's being typed and only commits valid values. */
+function NumberField({
+  value,
+  onCommit,
+  validate,
+  label,
+  placeholder,
+  step,
+  width = "w-24",
+}: {
+  value: number | undefined;
+  onCommit: (v: number | undefined) => void;
+  validate: (raw: string) => string | null;
+  label: string;
+  placeholder?: string;
+  step: number;
+  width?: string;
+}) {
+  const [draft, setDraft] = useState(value === undefined ? "" : String(value));
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    // Sync from outside (e.g. the stopwatch saved a time), but never overwrite a draft that's mid-correction.
+    if (err) return;
+    const draftNum = draft === "" ? undefined : Number(draft);
+    if (draftNum !== value) setDraft(value === undefined ? "" : String(value));
+  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <span className="flex flex-col">
+      <input
+        type="number"
+        inputMode="decimal"
+        step={step}
+        className={`${inputClass} ${width} py-1.5 ${err ? "border-[#ff9a91]" : ""}`}
+        value={draft}
+        placeholder={placeholder}
+        aria-label={label}
+        aria-invalid={!!err}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw === "") {
+            setErr(null);
+            return onCommit(undefined);
+          }
+          const msg = validate(raw);
+          setErr(msg);
+          if (!msg) onCommit(Number(raw));
+        }}
+      />
+      {err && (
+        <span role="alert" className="mt-1 text-xs text-[#ff9a91]">
+          {err}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function ResultsTable({ room, players, update, round, compact = false }: ControlProps & { round: number; compact?: boolean }) {
   const s = room.state;
   const g = GAMES[round];
-  const values = s.results[round]?.values ?? {};
+  const n = s.teams.length;
+  const res = s.results[round] ?? blankResult();
+  const manual = res.mode === "manual";
   const scores = new Map(scoreRound(s, round).map((x) => [x.teamId, x]));
+  const names = new Map(players.map((p) => [p.id, p.name]));
+
+  const patch = (fn: (r: RoundResult) => RoundResult) => update((st) => ({ ...st, results: { ...st.results, [round]: fn(st.results[round] ?? blankResult()) } }));
   const setValue = (teamId: string, v: number | null | undefined) =>
-    update((st) => {
-      const prev = st.results[round] ?? { values: {}, confirmed: false };
-      const vals = { ...prev.values };
+    patch((r) => {
+      const vals = { ...r.values };
       if (v === undefined) delete vals[teamId];
       else vals[teamId] = v;
-      return { ...st, results: { ...st.results, [round]: { ...prev, values: vals } } };
+      return { ...r, values: vals };
     });
-  const missing = s.teams.filter((t) => !(t.id in values));
+  const setPlace = (teamId: string, v: number | null | undefined) =>
+    patch((r) => {
+      const places = { ...(r.manualPlaces ?? {}) };
+      if (v === undefined) delete places[teamId];
+      else places[teamId] = v;
+      return { ...r, manualPlaces: places };
+    });
+  const setAdj = (teamId: string, v: number | undefined) => patch((r) => ({ ...r, adjustments: { ...(r.adjustments ?? {}), [teamId]: v ?? 0 } }));
+  const setPlayedBy = (teamId: string, pid: string) => patch((r) => ({ ...r, players: { ...(r.players ?? {}), [teamId]: pid } }));
+
+  const validateValue = (raw: string) => {
+    const x = Number(raw);
+    if (!Number.isFinite(x) || x < 0) return "Must be 0 or more";
+    if (g.measure === "count") {
+      if (!Number.isInteger(x)) return "Whole numbers only";
+      if (g.max !== undefined && x > g.max) return `${g.min ?? 0} to ${g.max} only`;
+    }
+    if (g.measure === "time" && x > 3600) return "That's over an hour!";
+    return null;
+  };
+
+  const missing = s.teams.filter((t) => !scores.get(t.id)?.entered);
+
   return (
-    <Panel title={compact ? "Scores so far" : `Results: ${g.title}`}>
+    <Panel
+      title={compact ? "Results so far" : `Results: ${g.title}`}
+      actions={
+        !compact && (
+          <Button size="sm" variant="secondary" onClick={() => patch((r) => ({ ...r, mode: manual ? "auto" : "manual" }))}>
+            <ListOrdered size={16} /> {manual ? "Use times/scores" : "Rank manually"}
+          </Button>
+        )
+      }
+    >
       {!compact && (
         <p className="mb-3 text-sm text-cream/75">
-          Enter each team's {g.measure === "time" ? "time in seconds (lowest wins)" : `${g.unit} (highest wins)`}. Ties share a place.
-          {round === FINAL_ROUND ? " Double points!" : ""}
+          {manual
+            ? "Choose each team's finishing place. Give two teams the same place to tie them."
+            : g.measure === "time"
+              ? "Enter each team's time in seconds (lowest wins), or save it from the stopwatch."
+              : `Enter each team's ${g.unit}, a whole number from ${g.min} to ${g.max} (highest wins).`}{" "}
+          Ties share the average points. Invalid scores 0.{round === FINAL_ROUND ? " Double points!" : ""}
         </p>
       )}
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-3">
         {s.teams.map((t) => {
-          const v = values[t.id];
+          const v = res.values[t.id];
           const sc = scores.get(t.id);
+          const invalid = manual ? res.manualPlaces?.[t.id] === null : v === null;
           return (
-            <div key={t.id} className="flex items-center gap-2">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ background: t.color, color: t.fg }}>
-                <TeamIcon icon={t.icon} size={16} />
-              </span>
-              <span className="w-28 truncate text-sm font-semibold sm:w-36">{t.name}</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                min={0}
-                step={g.measure === "time" ? 0.1 : 1}
-                className={`${inputClass} w-24 py-1.5`}
-                value={typeof v === "number" ? v : ""}
-                placeholder={v === null ? "DNF" : g.measure === "time" ? "secs" : g.unit}
-                onChange={(e) => setValue(t.id, e.target.value === "" ? undefined : Math.max(0, Number(e.target.value)))}
-                aria-label={`${t.name} ${g.unit}`}
-              />
-              <label className="flex items-center gap-1 text-xs text-cream/70">
-                <input type="checkbox" checked={v === null} onChange={(e) => setValue(t.id, e.target.checked ? null : undefined)} /> DNF
-              </label>
-              <span className="ml-auto whitespace-nowrap text-right text-sm text-gold">
-                {t.id in values ? (
-                  <>
-                    {sc?.place ? `${ordinal(sc.place)} · ` : ""}+{sc?.points ?? 0}
-                    {sc && sc.multiplier > 1 ? " (×2)" : ""}
-                  </>
+            <div key={t.id} className="rounded-xl bg-forest-dark/40 p-2">
+              <div className="flex flex-wrap items-start gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ background: t.color, color: t.fg }}>
+                  <TeamIcon icon={t.icon} size={16} />
+                </span>
+                <span className="w-28 truncate pt-1 text-sm font-semibold sm:w-32">{t.name}</span>
+                {manual ? (
+                  <select
+                    className={`${inputClass} w-28 py-1.5`}
+                    value={invalid ? "" : (res.manualPlaces?.[t.id] ?? "")}
+                    onChange={(e) => setPlace(t.id, e.target.value === "" ? undefined : Number(e.target.value))}
+                    aria-label={`${t.name} finishing place`}
+                    disabled={invalid}
+                  >
+                    <option value="">Place…</option>
+                    {Array.from({ length: n }, (_, i) => (
+                      <option key={i} value={i + 1}>
+                        {ordinal(i + 1)}
+                      </option>
+                    ))}
+                  </select>
                 ) : (
-                  "–"
+                  !invalid && (
+                    <NumberField
+                      value={typeof v === "number" ? (g.measure === "time" ? v / 1000 : v) : undefined}
+                      onCommit={(x) => setValue(t.id, x === undefined ? undefined : g.measure === "time" ? Math.round(x * 1000) : x)}
+                      validate={validateValue}
+                      label={`${t.name} ${g.measure === "time" ? "time in seconds" : g.unit}`}
+                      placeholder={g.measure === "time" ? "secs" : `${g.min}–${g.max}`}
+                      step={g.measure === "time" ? 0.01 : 1}
+                    />
+                  )
                 )}
-              </span>
+                <label className="flex items-center gap-1 pt-1.5 text-xs text-cream/75">
+                  <input
+                    type="checkbox"
+                    className="accent-[#B83C36]"
+                    checked={invalid}
+                    onChange={(e) => (manual ? setPlace(t.id, e.target.checked ? null : undefined) : setValue(t.id, e.target.checked ? null : undefined))}
+                  />
+                  Invalid
+                </label>
+                <span className="ml-auto whitespace-nowrap pt-1 text-right text-sm text-gold">
+                  {sc?.entered ? (
+                    <>
+                      {sc.place ? `${ordinal(sc.place)} · ` : ""}
+                      <b>+{formatPoints(sc.points)}</b>
+                      {sc.multiplier > 1 ? ` (×${sc.multiplier})` : ""}
+                    </>
+                  ) : (
+                    "–"
+                  )}
+                </span>
+              </div>
+              {!compact && (
+                <div className="mt-2 flex flex-wrap items-center gap-3 pl-10 text-xs text-cream/70">
+                  <label className="flex items-center gap-1">
+                    Played by
+                    <select
+                      className="rounded-lg border border-gold/40 bg-forest-dark px-1 py-0.5"
+                      value={res.players?.[t.id] ?? ""}
+                      onChange={(e) => setPlayedBy(t.id, e.target.value)}
+                      aria-label={`Who played for ${t.name}`}
+                    >
+                      <option value="">Not set</option>
+                      {t.playerIds.map((pid) => (
+                        <option key={pid} value={pid}>
+                          {names.get(pid) ?? "Unknown"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <span className="flex items-center gap-1">
+                    Adjust points
+                    <NumberField
+                      value={res.adjustments?.[t.id] || undefined}
+                      onCommit={(x) => setAdj(t.id, x)}
+                      validate={(raw) => (Number.isFinite(Number(raw)) && Math.abs(Number(raw)) <= 50 ? null : "-50 to 50")}
+                      label={`Adjust points for ${t.name}`}
+                      placeholder="0"
+                      step={0.5}
+                      width="w-20"
+                    />
+                  </span>
+                </div>
+              )}
             </div>
           );
         })}
       </div>
-      {!compact && missing.length > 0 && (
-        <p className="mt-3 text-sm text-gold">Still to enter: {missing.map((t) => t.name).join(", ")}</p>
-      )}
-      {compact && Object.keys(values).length > 0 && (
-        <p className="mt-2 text-xs text-cream/60">
-          {s.teams
-            .filter((t) => t.id in values)
-            .map((t) => `${t.name}: ${formatValue(values[t.id] ?? null, round)}`)
-            .join(" · ")}
-        </p>
-      )}
+      {!compact && missing.length > 0 && <p className="mt-3 text-sm text-gold">Still to enter: {missing.map((t) => t.name).join(", ")}</p>}
     </Panel>
   );
 }
-
-const ordinal = (n: number) => `${n}${["th", "st", "nd", "rd"][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10 < 4 ? n % 10 : 0]}`;
 
 /* ---------------- Winner ---------------- */
 
 function WinnerControls({ room, update }: ControlProps) {
   const s = room.state;
-  const { champions, tie } = championOf(room);
-  const rawTie = championOf({ ...room, state: { ...s, tiebreakWinnerId: null } }).tie;
+  const { champions, tied } = championOf(room);
+  const playAgain = () => {
+    if (!confirm("Play again? This clears all teams and scores for this championship. Contestants stay registered.")) return;
+    update((st) => ({
+      ...st,
+      step: stepIndex("team-setup"),
+      teams: [],
+      teamsLocked: false,
+      results: {},
+      activeTeamId: null,
+      timer: { startedAt: null, accumulatedMs: 0, running: false },
+      secretFinale: false,
+      winnerRevealed: false,
+      winnerView: "champions",
+      tiebreakWinnerId: null,
+    }));
+  };
   return (
     <div className="flex flex-col gap-4">
       <Panel title="The big reveal">
         {!s.winnerRevealed ? (
-          <Button size="lg" className="w-full" onClick={() => update((st) => ({ ...st, winnerRevealed: true }))}>
+          <Button size="lg" className="w-full" onClick={() => update((st) => ({ ...st, winnerRevealed: true, winnerView: "champions" }))}>
             <Crown size={22} /> Reveal the champions
           </Button>
         ) : (
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => celebrate()}>
+            {s.winnerView === "champions" ? (
+              <Button onClick={() => update((st) => ({ ...st, winnerView: "standings" }))}>
+                <Eye size={18} /> View final results
+              </Button>
+            ) : (
+              <Button onClick={() => update((st) => ({ ...st, winnerView: "champions" }))}>
+                <Crown size={18} /> Back to the champions
+              </Button>
+            )}
+            <Button variant="secondary" onClick={() => celebrate()}>
               <Sparkles size={18} /> More confetti
             </Button>
-            <Button variant="secondary" onClick={() => update((st) => ({ ...st, winnerRevealed: false }))}>
-              Hide reveal
+            <Button variant="ghost" onClick={() => update((st) => ({ ...st, winnerRevealed: false }))}>
+              <EyeOff size={18} /> Hide
             </Button>
           </div>
         )}
-        {s.winnerRevealed && champions[0] && <p className="mt-3 text-gold">Champions: {champions[0].name}</p>}
-      </Panel>
-      {rawTie.length > 1 && (
-        <Panel title="Tie-breaker">
-          <p className="mb-3 text-sm text-cream/75">
-            {tie.length > 1 ? "It's a tie at the top! Run a Snow Blower race, then pick the winner:" : "Tie-breaker winner chosen. Change it:"}
+        {s.winnerRevealed && champions.length > 0 && (
+          <p className="mt-3 text-gold">
+            {champions.length > 1 ? "Joint champions: " : "Champions: "}
+            {champions.map((c) => c.name).join(" & ")}
           </p>
+        )}
+      </Panel>
+      {tied.length > 1 && (
+        <Panel title="Tie at the top">
+          <p className="mb-3 text-sm text-cream/75">These teams finished level, so they&apos;re joint champions. Want a decider? Run a Snow Blower race, then pick the winner:</p>
           <div className="flex flex-wrap gap-2">
-            {rawTie.map((t) => (
-              <Button
-                key={t.id}
-                variant={s.tiebreakWinnerId === t.id ? "primary" : "secondary"}
-                onClick={() => update((st) => ({ ...st, tiebreakWinnerId: t.id, winnerRevealed: true }))}
-              >
+            {tied.map((t) => (
+              <Button key={t.id} size="sm" variant={s.tiebreakWinnerId === t.id ? "primary" : "secondary"} onClick={() => update((st) => ({ ...st, tiebreakWinnerId: t.id }))}>
                 <TeamIcon icon={t.icon} size={16} /> {t.name} wins
               </Button>
             ))}
+            {s.tiebreakWinnerId && (
+              <Button size="sm" variant="ghost" onClick={() => update((st) => ({ ...st, tiebreakWinnerId: null }))}>
+                Keep joint champions
+              </Button>
+            )}
           </div>
         </Panel>
       )}
+      <Panel title="What next?">
+        <Button variant="danger" onClick={playAgain}>
+          <RotateCcw size={18} /> Play again
+        </Button>
+      </Panel>
     </div>
   );
 }

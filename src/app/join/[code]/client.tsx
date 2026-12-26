@@ -8,7 +8,7 @@ import { Sparkle, TeamIcon } from "@/components/decor";
 import { championOf } from "@/components/scenes";
 import { getBackend } from "@/lib/backend";
 import { FINAL_ROUND, GAMES, ROUND_COUNT } from "@/lib/games";
-import { currentStep, lastConfirmedRound, standings } from "@/lib/logic";
+import { currentStep, formatPoints, lastConfirmedRound, standings } from "@/lib/logic";
 import type { Player, Room, Team } from "@/lib/types";
 import { useRoom } from "@/lib/useRoom";
 
@@ -151,7 +151,7 @@ function JoinForm({ code, onJoined }: { code: string; onJoined: (id: string) => 
 function PlayerView({ room, players, me }: { room: Room; players: Player[]; me: Player }) {
   const s = room.state;
   const step = currentStep(s);
-  const team = s.teams.find((t) => t.playerIds.includes(me.id)) ?? null;
+  const team = s.teamsLocked ? (s.teams.find((t) => t.playerIds.includes(me.id)) ?? null) : null;
   const byId = new Map(players.map((p) => [p.id, p.name]));
 
   return (
@@ -208,6 +208,15 @@ function StageInfo({ room, team }: { room: Room; team: Team }) {
   const joker = team.jokerRound === step.round && step.round !== FINAL_ROUND;
 
   if (step.stage === "winner") return <WinnerCard room={room} team={team} />;
+  if (step.stage === "finale-intro") {
+    return (
+      <Card>
+        <p className="text-center text-xs font-bold uppercase tracking-[0.25em] text-gold">The Grand Finale</p>
+        <p className="mt-2 text-center font-display text-3xl font-black leading-tight">Double points. Double the drama.</p>
+        <p className="mt-2 text-center text-cream/80">Holiday Holler is worth twice as much. Everything to play for!</p>
+      </Card>
+    );
+  }
   if (["lobby", "team-setup", "team-reveal"].includes(step.stage)) {
     return (
       <Card>
@@ -266,7 +275,10 @@ function StageInfo({ room, team }: { room: Room; team: Team }) {
 function MiniLeaderboard({ room, team }: { room: Room; team: Team }) {
   const last = lastConfirmedRound(room.state);
   if (last < 0) return null;
-  const visibleThrough = last;
+  const s = room.state;
+  // Respect a secret finale: hide the final standings until the reveal.
+  const visibleThrough = s.secretFinale && last === FINAL_ROUND && !s.winnerRevealed ? FINAL_ROUND - 1 : last;
+  if (visibleThrough < 0) return null;
   const rows = standings(room.state, visibleThrough);
   return (
     <Card>
@@ -283,7 +295,7 @@ function MiniLeaderboard({ room, team }: { room: Room; team: Team }) {
               <TeamIcon icon={r.team.icon} size={16} />
             </span>
             <span className="flex-1 truncate font-semibold">{r.team.name}</span>
-            <span className="tabular font-display text-lg font-black text-gold">{r.total}</span>
+            <span className="tabular font-display text-lg font-black text-gold">{formatPoints(r.total)}</span>
           </li>
         ))}
       </ul>
@@ -292,29 +304,30 @@ function MiniLeaderboard({ room, team }: { room: Room; team: Team }) {
 }
 
 function WinnerCard({ room, team }: { room: Room; team: Team }) {
-  const { champions, tie } = championOf(room);
+  const { champions } = championOf(room);
   const won = champions.some((c) => c.id === team.id);
   const revealed = room.state.winnerRevealed;
   useEffect(() => {
-    if (revealed && won) celebrate(false);
+    if (revealed && won) {
+      const t = setTimeout(() => celebrate(false), 1800);
+      return () => clearTimeout(t);
+    }
   }, [revealed, won]);
   if (!revealed)
     return (
       <Card>
         <p className="text-center font-display text-2xl font-black">And your Christmas champions are…</p>
+        <p className="mt-2 text-center text-cream/70">Eyes on the TV!</p>
       </Card>
     );
-  if (tie.length > 1)
-    return (
-      <Card>
-        <p className="text-center font-display text-2xl font-black">It's a tie! Sudden death Snow Blower!</p>
-      </Card>
-    );
+  const joint = champions.length > 1;
   return (
     <Card>
       <div className="text-center">
         <Crown className={`mx-auto ${won ? "fill-gold text-gold" : "text-gold"}`} size={48} />
-        <p className="mt-2 font-display text-3xl font-black">{won ? "You're the Christmas champions!" : `${champions[0]?.name} are the champions!`}</p>
+        <p className="mt-2 font-display text-3xl font-black">
+          {won ? (joint ? "You're joint Christmas champions!" : "You're the Christmas champions!") : `${champions.map((c) => c.name).join(" & ")} ${joint ? "are joint champions!" : "are the champions!"}`}
+        </p>
         {!won && <p className="mt-2 text-cream/80">Hold your head high. There's always next Christmas.</p>}
       </div>
     </Card>

@@ -1,7 +1,8 @@
 "use client";
 
-import { Bell, CandyCane, Gift, Snowflake, Star, TreePine, type LucideProps } from "lucide-react";
+import { Bell, CandyCane, Flame, Gift, Megaphone, Snowflake, Star, TreePine, Wind, type LucideProps } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { GameIconKey } from "@/lib/games";
 import type { TeamIconKey } from "@/lib/types";
 
 /* 16:9 stage: everything for the TV is designed at 1920 x 1080 and scaled to fit. */
@@ -236,6 +237,19 @@ const ICONS: Record<TeamIconKey, (p: LucideProps) => ReactNode> = {
 
 export function TeamIcon({ icon, ...p }: { icon: TeamIconKey } & LucideProps) {
   return <>{ICONS[icon]({ strokeWidth: 2, ...p })}</>;
+}
+
+const GAME_ICONS: Record<GameIconKey, (p: LucideProps) => ReactNode> = {
+  wind: (p) => <Wind {...p} />,
+  flame: (p) => <Flame {...p} />,
+  candy: (p) => <CandyCane {...p} />,
+  gift: (p) => <Gift {...p} />,
+  bell: (p) => <Bell {...p} />,
+  megaphone: (p) => <Megaphone {...p} />,
+};
+
+export function GameIcon({ icon, ...p }: { icon: GameIconKey } & LucideProps) {
+  return <>{GAME_ICONS[icon]({ strokeWidth: 2, "aria-hidden": true, ...p })}</>;
 }
 
 /* Base TV scene: velvet, marquee, sprigs and optional snow. */

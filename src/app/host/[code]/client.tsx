@@ -10,7 +10,7 @@ import { Button } from "@/components/ui";
 import { LAST_ROOM_KEY } from "@/components/welcome";
 import { getBackend } from "@/lib/backend";
 import { GAMES, ROUND_COUNT } from "@/lib/games";
-import { STEPS, currentStep, joinUrl } from "@/lib/logic";
+import { MIN_TEAM_SIZE, STEPS, currentStep, isEntered, joinUrl } from "@/lib/logic";
 import type { GameState, Player, Room } from "@/lib/types";
 import { useRoom } from "@/lib/useRoom";
 
@@ -19,6 +19,7 @@ const STAGE_LABEL: Record<string, string> = {
   "team-setup": "The Great Christmas Shuffle",
   "team-reveal": "Team reveal",
   overview: "Championship overview",
+  "finale-intro": "Grand finale announcement",
   "round-intro": "Round introduction",
   instructions: "Game instructions",
   play: "Ready, steady, GO!",
@@ -33,14 +34,16 @@ const STAGE_LABEL: Record<string, string> = {
 function blocker(room: Room, players: Player[]): string | null {
   const s = room.state;
   const step = currentStep(s);
-  if (step.stage === "lobby" && players.length < 2) return "Add at least 2 contestants.";
+  if (step.stage === "lobby" && players.length < 4) return "You need at least 4 contestants.";
   if (step.stage === "team-setup") {
     if (!s.teams.length) return "Shuffle the teams first.";
-    if (s.teams.some((t) => t.playerIds.length === 0)) return "Every team needs at least one player.";
+    if (s.teams.some((t) => t.playerIds.length < MIN_TEAM_SIZE)) return "Every team needs at least 2 players.";
+    const assigned = new Set(s.teams.flatMap((t) => t.playerIds));
+    if (players.some((p) => !assigned.has(p.id))) return "Put everyone on a team first.";
   }
   if (step.stage === "results-entry") {
-    const vals = s.results[step.round]?.values ?? {};
-    const missing = s.teams.filter((t) => !(t.id in vals));
+    const res = s.results[step.round];
+    const missing = s.teams.filter((t) => !isEntered(res, t.id));
     if (missing.length) return `Enter a result for ${missing.map((t) => t.name).join(", ")}.`;
   }
   return null;
@@ -49,23 +52,26 @@ function blocker(room: Room, players: Player[]): string | null {
 function goTo(s: GameState, target: number): GameState {
   const step = Math.max(0, Math.min(STEPS.length - 1, target));
   const def = STEPS[step];
-  let next: GameState = { ...s, step };
-  if (def.stage === "lobby") next.lobbyLocked = false;
-  if (step > 0) next.lobbyLocked = true;
-  if (def.stage === "play" || def.stage === "results-entry") {
-    next.timer = { running: false, startedAt: null, accumulatedMs: 0 };
-  }
-  if (def.stage === "play") {
-    const vals = s.results[def.round]?.values ?? {};
-    next.activeTeamId = s.teams.find((t) => !(t.id in vals))?.id ?? s.teams[0]?.id ?? null;
-  }
-  // Leaving results entry forwards confirms the round.
   const cur = STEPS[s.step];
-  if (cur.stage === "results-entry" && target > s.step) {
+  const forward = target > s.step;
+  let next: GameState = { ...s, step };
+  next.lobbyLocked = def.stage !== "lobby";
+  // "Lock in teams": phones only learn their team once the host moves past team setup.
+  if (cur.stage === "team-setup" && forward) next.teamsLocked = true;
+  if (def.stage === "play" || def.stage === "results-entry") next.timer = { running: false, startedAt: null, accumulatedMs: 0 };
+  if (def.stage === "play") {
+    const res = s.results[def.round];
+    next.activeTeamId = s.teams.find((t) => !isEntered(res, t.id))?.id ?? s.teams[0]?.id ?? null;
+  }
+  // Leaving results entry forwards confirms the round. Totals are derived, so re-confirming never double counts.
+  if (cur.stage === "results-entry" && forward) {
     const prev = s.results[cur.round] ?? { values: {}, confirmed: false };
     next = { ...next, results: { ...next.results, [cur.round]: { ...prev, confirmed: true } } };
   }
-  if (def.stage !== "winner") next.winnerRevealed = false;
+  if (def.stage !== "winner") {
+    next.winnerRevealed = false;
+    next.winnerView = "champions";
+  }
   return next;
 }
 
@@ -156,7 +162,8 @@ export function HostClient({ code }: { code: string }) {
           The Great Christmas <span className="rounded-full bg-cranberry px-2 py-0.5 text-sm">Game Show</span>
         </Link>
         <span className="rounded-lg border border-gold/50 px-2 py-0.5 font-display font-bold tracking-[0.2em] text-gold">{code}</span>
-        {getBackend().mode === "local" && <span className="rounded-full bg-gold/15 px-2 py-0.5 text-xs text-gold">Demo mode · this device only</span>}
+        {getBackend().mode === "local" && <span className="rounded-full bg-gold/15 px-2 py-0.5 text-xs text-gold">Offline mode · this device only</span>}
+        {room.state.demo && <span className="rounded-full bg-gold px-2 py-0.5 text-xs font-bold text-forest-dark">Demo championship</span>}
         <div className="ml-auto flex flex-wrap gap-2">
           <a href={joinUrl(code)} target="_blank" rel="noreferrer" className="hidden items-center gap-1 rounded-full px-3 py-1.5 text-sm font-semibold hover:bg-cream/10 sm:flex">
             <QrCode size={16} /> Join link
@@ -236,17 +243,21 @@ function nextLabel(s: GameState): string {
   if (!next) return "That's a wrap!";
   const cur = STEPS[s.step];
   if (cur.stage === "results-entry") return "Confirm results";
+  if (cur.stage === "team-setup") return "Lock in teams";
+  if (cur.stage === "instructions") return "Start challenge";
+  if (cur.stage === "leaderboard") return "Next round";
   return (
     {
-      "team-setup": "Lock in & shuffle",
+      "team-setup": "Team setup",
       "team-reveal": "Reveal teams",
       overview: "Championship overview",
+      "finale-intro": "The grand finale",
       "round-intro": `Round ${next.round + 1}`,
       instructions: "Instructions",
-      play: "Let's play",
+      play: "Start challenge",
       "results-entry": "Record results",
-      "round-results": "Reveal results",
-      leaderboard: "Leaderboard",
+      "round-results": "The results are in!",
+      leaderboard: "The Christmas standings",
       "final-standings": "Final standings",
       winner: "Crown the champions",
       lobby: "Next",

@@ -8,7 +8,7 @@ export type Listener = (room: Room | null, players: Player[]) => void;
 
 export interface Backend {
   mode: "supabase" | "local";
-  createRoom(): Promise<string>;
+  createRoom(state?: GameState): Promise<string>;
   findMyLatestRoom(): Promise<string | null>;
   subscribe(code: string, cb: Listener): () => void;
   setState(code: string, state: GameState): Promise<void>;
@@ -51,11 +51,11 @@ class SupabaseBackend implements Backend {
     return signed.user.id;
   }
 
-  async createRoom() {
+  async createRoom(state: GameState = initialState()) {
     const uid = await this.uid();
     for (let attempt = 0; attempt < 6; attempt++) {
       const code = makeRoomCode();
-      const { error } = await this.sb.from("rooms").insert({ code, host_id: uid, state: initialState() });
+      const { error } = await this.sb.from("rooms").insert({ code, host_id: uid, state });
       if (!error) return code;
       if (error.code !== "23505") throw new FriendlyError(`Couldn't create the room: ${error.message}`);
     }
@@ -230,11 +230,11 @@ class LocalBackend implements Backend {
     return id;
   }
 
-  async createRoom() {
+  async createRoom(state: GameState = initialState()) {
     const db = this.read();
     let code = makeRoomCode();
     while (db.rooms[code]) code = makeRoomCode();
-    db.rooms[code] = { code, host_id: this.me(), state: initialState(), created_at: new Date().toISOString() };
+    db.rooms[code] = { code, host_id: this.me(), state, created_at: new Date().toISOString() };
     this.write(db);
     return code;
   }
